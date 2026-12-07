@@ -2633,416 +2633,411 @@ function panel.SaveSettings()
     if encoded == lastSaved then return end
     local ok, err = pcall(function()
         if not backedUpSettings and isfile(settingsPath) then
-            writefile("VoxelVantaSettings.backup." .. tostring(math.floor(tick())) .. ".json", readfile(settingsPath))
+            writefile("VoxelVantaSettings.backup.json", readfile(settingsPath))
             backedUpSettings = true
         end
         writefile(settingsPath, encoded)
     end)
     if ok then lastSaved = encoded else panel.Message = "Settings save failed: " .. tostring(err) end
 end
+local function findPath(root, names)
+    for _, name in ipairs(names) do root = root and root:FindFirstChild(name) end
+    return root
+end
+local colors = {Pink = Color3.fromRGB(255,115,120), Red = Color3.fromRGB(255,65,65), Cyan = Color3.fromRGB(85,225,255), Green = Color3.fromRGB(100,255,150), White = Color3.fromRGB(240,240,245)}
 local function startPlayer()
-local Players = game:GetService("Players")
-local player = Players.LocalPlayer
-local RunService = game:GetService("RunService")
-local Input = game:GetService("UserInputService")
-local state = {Running = true, Enabled = true, Targets = {}, Pool = {}, Aliases = {}, Unknown = 0}
-_G.VoxelESP = state
-local LIMIT = 32
-local function hide(slot)
-    for _, line in ipairs(slot.Lines) do line.Visible = false end
-    slot.Tag.Visible = false
-end
-for i = 1, LIMIT do
-    local slot = {Lines = {}}
-    for j = 1, 8 do
-        local line = Drawing.new("Line")
-        line.Thickness = 1
-        line.Visible = false
-        slot.Lines[j] = line
+    local Players = game:GetService("Players")
+    local player = Players.LocalPlayer
+    local RunService = game:GetService("RunService")
+    local state = {Running = true, Enabled = false, Targets = {}, Pool = {}, Aliases = {}, Unknown = 0}
+    _G.VoxelESP = state
+    local LIMIT = 32
+    local function hide(slot)
+        for _, line in ipairs(slot.Lines) do line.Visible = false end
+        slot.Tag.Visible = false
     end
-    slot.Tag = Drawing.new("Text")
-    slot.Tag.Size = 13
-    slot.Tag.Center = true
-    slot.Tag.Outline = true
-    slot.Tag.Visible = false
-    state.Pool[i] = slot
-end
-function state.Stop()
-    if not state.Running then return end
-    state.Running = false
-    if state.Render then state.Render:Disconnect() end
-    if state.Input then state.Input:Disconnect() end
-    for _, slot in ipairs(state.Pool) do
-        for _, line in ipairs(slot.Lines) do line:Remove() end
-        slot.Tag:Remove()
-    end
-end
-task.spawn(function()
-    while state.Running do
-        local teams, ids = {}, {}
-        for _, other in ipairs(Players:GetPlayers()) do
-            local id = tostring(other.UserId)
-            teams[id] = other:GetAttribute("Team")
-            ids[other.Name] = id
+    for i = 1, LIMIT do
+        local slot = {Lines = {}}
+        for j = 1, 8 do
+            local line = Drawing.new("Line")
+            line.Thickness = 1
+            line.Visible = false
+            slot.Lines[j] = line
         end
-        local gui = player:FindFirstChild("PlayerGui")
-        local tags = gui and gui:FindFirstChild("PG3DNameTags")
-        if tags then
-            for _, tag in ipairs(tags:GetChildren()) do
-                if tag.ClassName == "TextLabel" and teams[tag.Name] ~= nil then
-                    state.Aliases[tag.Text] = tag.Name
+        slot.Tag = Drawing.new("Text")
+        slot.Tag.Size = 13
+        slot.Tag.Center = true
+        slot.Tag.Outline = true
+        slot.Tag.Visible = false
+        state.Pool[i] = slot
+    end
+    function state.Stop()
+        if not state.Running then return end
+        state.Running = false
+        if state.Render then state.Render:Disconnect() end
+        for _, slot in ipairs(state.Pool) do
+            for _, line in ipairs(slot.Lines) do line:Remove() end
+            slot.Tag:Remove()
+        end
+    end
+    task.spawn(function()
+        while state.Running do
+            local teams, ids = {}, {}
+            for _, other in ipairs(Players:GetPlayers()) do
+                local id = tostring(other.UserId)
+                teams[id] = other:GetAttribute("Team")
+                ids[other.Name] = id
+            end
+            local gui = player:FindFirstChild("PlayerGui")
+            local tags = gui and gui:FindFirstChild("PG3DNameTags")
+            if tags then
+                for _, tag in ipairs(tags:GetChildren()) do
+                    if tag.ClassName == "TextLabel" and teams[tag.Name] ~= nil then
+                        state.Aliases[tag.Text] = tag.Name
+                    end
                 end
             end
+            local targets = {}
+            local unknown = 0
+            local localId = tostring(player.UserId)
+            local myTeam = player:GetAttribute("Team")
+            local folder = workspace:FindFirstChild("RemotePlayers")
+            if folder then
+                for _, model in ipairs(folder:GetChildren()) do
+                    if model.ClassName == "Model" then
+                        local rawId = model:GetAttribute("UserId")
+                        local id = rawId and tostring(rawId) or ids[model.Name] or state.Aliases[model.Name]
+                        local team = id and teams[id]
+                        local teammate = myTeam ~= nil and myTeam ~= 0 and team == myTeam
+                        if id ~= localId and model.Name ~= player.Name and not teammate then
+                            local body = model:FindFirstChild("player")
+                            local head = body and body:FindFirstChild("Bip001 Head")
+                            local root = body and body:FindFirstChild("Bip001 Spine1")
+                            local left = body and body:FindFirstChild("Bip001 L Calf")
+                            local right = body and body:FindFirstChild("Bip001 R Calf")
+                            if head and root then
+                                local uncertain = myTeam ~= nil and myTeam ~= 0 and team == nil
+                                if uncertain then unknown = unknown + 1 end
+                                targets[#targets + 1] = {
+                                    Name = model.Name, Head = head, Root = root,
+                                    Left = left, Right = right, Unknown = uncertain
+                                }
+                                if #targets >= LIMIT then break end
+                            end
+                        end
+                    end
+                end
+            end
+            state.Targets = targets
+            state.Unknown = unknown
+            task.wait(0.2)
         end
-        local targets = {}
-        local unknown = 0
-        local localId = tostring(player.UserId)
-        local myTeam = player:GetAttribute("Team")
-        local folder = workspace:FindFirstChild("RemotePlayers")
-        if folder then
-            for _, model in ipairs(folder:GetChildren()) do
-                if model.ClassName == "Model" then
-                    local rawId = model:GetAttribute("UserId")
-                    local id = rawId and tostring(rawId) or ids[model.Name] or state.Aliases[model.Name]
-                    local team = id and teams[id]
-                    local teammate = myTeam ~= nil and myTeam ~= 0 and team == myTeam
-                    if id ~= localId and model.Name ~= player.Name and not teammate then
-                        local body = model:FindFirstChild("player")
-                        local head = body and body:FindFirstChild("Bip001 Head")
-                        local root = body and body:FindFirstChild("Bip001 Spine1")
-                        local left = body and body:FindFirstChild("Bip001 L Calf")
-                        local right = body and body:FindFirstChild("Bip001 R Calf")
-                        if head and root then
-                            local uncertain = myTeam ~= 0 and team == nil
-                            if uncertain then unknown = unknown + 1 end
-                            targets[#targets + 1] = {
-                                Name = model.Name, Head = head, Root = root,
-                                Left = left, Right = right, Unknown = uncertain
-                            }
-                            if #targets >= LIMIT then break end
+    end)
+    local function segment(line, x1, y1, x2, y2, color)
+        line.Thickness = state.LineThickness or 1
+        line.From = Vector2.new(x1, y1)
+        line.To = Vector2.new(x2, y2)
+        line.Color = color
+        line.Visible = true
+    end
+    local shown = 0
+    state.Render = RunService.RenderStepped:Connect(function()
+        local camera = workspace:FindFirstChild("Camera")
+        local used = 0
+        for _, target in ipairs(state.Enabled and camera and state.Targets or {}) do
+            if state.ShowUnknown ~= false or not target.Unknown then
+                local head = target.Head.Position
+                local root = target.Root.Position
+                if head and root and root.Magnitude < 100000 and (head - root).Magnitude < 15 then
+                    local left = target.Left and target.Left.Position or (root - Vector3.new(0, 2.5, 0))
+                    local right = target.Right and target.Right.Position or left
+                    local feet = (left + right) * 0.5 - Vector3.new(0, 0.5, 0)
+                    local topWorld = head + Vector3.new(0, 0.75, 0)
+                    local top = WorldToScreen(topWorld)
+                    local bottom = WorldToScreen(feet)
+                    local forward = (root - camera.Position):Dot(camera.CFrame.LookVector)
+                    local height = bottom.Y - top.Y
+                    local viewport = camera.ViewportSize
+                    if (root - camera.Position).Magnitude <= (state.MaxDistance or 1500) and forward > 0.5 and height > 4 and height < viewport.Y * 5 then
+                        local width = height * 0.46
+                        local center = (top.X + bottom.X) * 0.5
+                        local x1, x2 = center - width / 2, center + width / 2
+                        local y1, y2 = top.Y, bottom.Y
+                        if x2 >= 0 and x1 <= viewport.X and y2 >= 0 and y1 <= viewport.Y then
+                            used = used + 1
+                            local slot = state.Pool[used]
+                            x1, x2 = math.max(0, x1), math.min(viewport.X, x2)
+                            y1, y2 = math.max(0, y1), math.min(viewport.Y, y2)
+                            local corner = math.min((x2 - x1) * 0.25, (y2 - y1) * 0.15, 12)
+                            local color = target.Unknown and Color3.fromRGB(255, 200, 100) or (state.EnemyColor or Color3.fromRGB(255, 115, 120))
+                            segment(slot.Lines[1], x1, y1, x1 + corner, y1, color)
+                            segment(slot.Lines[2], x1, y1, x1, y1 + corner, color)
+                            segment(slot.Lines[3], x2, y1, x2 - corner, y1, color)
+                            segment(slot.Lines[4], x2, y1, x2, y1 + corner, color)
+                            segment(slot.Lines[5], x1, y2, x1 + corner, y2, color)
+                            segment(slot.Lines[6], x1, y2, x1, y2 - corner, color)
+                            segment(slot.Lines[7], x2, y2, x2 - corner, y2, color)
+                            segment(slot.Lines[8], x2, y2, x2, y2 - corner, color)
+                            slot.Tag.Color = color
+                            slot.Tag.Size = state.TextSize or 13
+                            slot.Tag.Text = (state.ShowNames ~= false and target.Name or "") .. (target.Unknown and "  [team ?]" or "") .. (state.ShowDistance and ("  " .. math.floor((root - camera.Position).Magnitude) .. " studs") or "")
+                            slot.Tag.Position = Vector2.new((x1 + x2) / 2, math.max(0, y1 - 16))
+                            slot.Tag.Visible = state.ShowNames ~= false or state.ShowDistance == true or target.Unknown
                         end
                     end
                 end
             end
         end
-        state.Targets = targets
-        state.Unknown = unknown
-        task.wait(0.2)
-    end
-end)
-local function segment(line, x1, y1, x2, y2, color)
-    line.Thickness = state.LineThickness or 1
-    line.From = Vector2.new(x1, y1)
-    line.To = Vector2.new(x2, y2)
-    line.Color = color
-    line.Visible = true
-end
-state.Render = RunService.RenderStepped:Connect(function()
-    local camera = workspace:FindFirstChild("Camera")
-    for i = 1, LIMIT do
-        local slot = state.Pool[i]
-        local target = state.Targets[i]
-        hide(slot)
-        if state.Enabled and camera and target and (state.ShowUnknown ~= false or not target.Unknown) then
-            local head = target.Head.Position
-            local root = target.Root.Position
-            if head and root and root.Magnitude < 100000 and (head - root).Magnitude < 15 then
-                local left = target.Left and target.Left.Position or (root - Vector3.new(0, 2.5, 0))
-                local right = target.Right and target.Right.Position or left
-                local feet = (left + right) * 0.5 - Vector3.new(0, 0.5, 0)
-                local topWorld = head + Vector3.new(0, 0.75, 0)
-                local top = WorldToScreen(topWorld)
-                local bottom = WorldToScreen(feet)
-                local forward = (root - camera.Position):Dot(camera.CFrame.LookVector)
-                local height = bottom.Y - top.Y
-                local viewport = camera.ViewportSize
-                if (root - camera.Position).Magnitude <= (state.MaxDistance or 1500) and forward > 0.5 and height > 4 and height < viewport.Y * 5 then
-                    local width = height * 0.46
-                    local center = (top.X + bottom.X) * 0.5
-                    local x1, x2 = center - width / 2, center + width / 2
-                    local y1, y2 = top.Y, bottom.Y
-                    if x2 >= 0 and x1 <= viewport.X and y2 >= 0 and y1 <= viewport.Y then
-                        x1, x2 = math.max(0, x1), math.min(viewport.X, x2)
-                        y1, y2 = math.max(0, y1), math.min(viewport.Y, y2)
-                        local corner = math.min((x2 - x1) * 0.25, (y2 - y1) * 0.15, 12)
-                        local color = target.Unknown and Color3.fromRGB(255, 200, 100) or (state.EnemyColor or Color3.fromRGB(255, 115, 120))
-                        segment(slot.Lines[1], x1, y1, x1 + corner, y1, color)
-                        segment(slot.Lines[2], x1, y1, x1, y1 + corner, color)
-                        segment(slot.Lines[3], x2, y1, x2 - corner, y1, color)
-                        segment(slot.Lines[4], x2, y1, x2, y1 + corner, color)
-                        segment(slot.Lines[5], x1, y2, x1 + corner, y2, color)
-                        segment(slot.Lines[6], x1, y2, x1, y2 - corner, color)
-                        segment(slot.Lines[7], x2, y2, x2 - corner, y2, color)
-                        segment(slot.Lines[8], x2, y2, x2, y2 - corner, color)
-                        slot.Tag.Color = color
-                        slot.Tag.Size = state.TextSize or 13
-                        slot.Tag.Text = (state.ShowNames ~= false and target.Name or "") .. (target.Unknown and "  [team ?]" or "") .. (state.ShowDistance and ("  " .. math.floor((root - camera.Position).Magnitude) .. " studs") or "")
-                        slot.Tag.Position = Vector2.new((x1 + x2) / 2, math.max(0, y1 - 16))
-                        slot.Tag.Visible = state.ShowNames ~= false or state.ShowDistance == true or target.Unknown
-                    end
-                end
-            end
-        end
-    end
-end)
+        for i = used + 1, shown do hide(state.Pool[i]) end
+        shown = used
+    end)
 
-    state.Enabled = false
     return state
 end
 local function startArena()
-local RunService = game:GetService("RunService")
-local Input = game:GetService("UserInputService")
-local player = game:GetService("Players").LocalPlayer
-local state = {Running = true, Enabled = true, HudEnabled = true, Monsters = {}, Drops = {}, Pool = {}}
-_G.ArenaHelper = state
-local MONSTER_LIMIT = 128
-local DROP_LIMIT = 32
-for i = 1, MONSTER_LIMIT + DROP_LIMIT do
-    local box = Drawing.new("Square")
-    box.Color = Color3.fromRGB(255, 110, 85)
-    box.Thickness = 1.5
-    box.Filled = false
-    box.Visible = false
-    local tag = Drawing.new("Text")
-    tag.Color = i <= MONSTER_LIMIT and Color3.fromRGB(255, 170, 120) or Color3.fromRGB(90, 255, 170)
-    tag.Size = 14
-    tag.Center = true
-    tag.Outline = true
-    tag.Visible = false
-    state.Pool[i] = {Box = box, Tag = tag}
-end
-local hud = Drawing.new("Text")
-hud.Position = Vector2.new(24, 170)
-hud.Size = 17
-hud.Outline = true
-hud.Color = Color3.fromRGB(235, 245, 255)
-hud.Visible = true
-function state.Stop()
-    if not state.Running then return end
-    state.Running = false
-    if state.Render then state.Render:Disconnect() end
-    if state.Input then state.Input:Disconnect() end
-    hud:Remove()
-    for _, slot in ipairs(state.Pool) do
-        slot.Box:Remove()
-        slot.Tag:Remove()
+    local RunService = game:GetService("RunService")
+    local player = game:GetService("Players").LocalPlayer
+    local state = {Running = true, Enabled = false, HudEnabled = false, Monsters = {}, Drops = {}, Pool = {}}
+    _G.ArenaHelper = state
+    local MONSTER_LIMIT = 128
+    local DROP_LIMIT = 32
+    for i = 1, MONSTER_LIMIT + DROP_LIMIT do
+        local box = Drawing.new("Square")
+        box.Color = Color3.fromRGB(255, 110, 85)
+        box.Thickness = 1.5
+        box.Filled = false
+        box.Visible = false
+        local tag = Drawing.new("Text")
+        tag.Color = i <= MONSTER_LIMIT and Color3.fromRGB(255, 170, 120) or Color3.fromRGB(90, 255, 170)
+        tag.Size = 14
+        tag.Center = true
+        tag.Outline = true
+        tag.Visible = false
+        state.Pool[i] = {Box = box, Tag = tag}
     end
-end
-local function findPath(root, names)
-    local current = root
-    for _, name in ipairs(names) do
-        current = current and current:FindFirstChild(name)
+    local hud = Drawing.new("Text")
+    hud.Position = Vector2.new(24, 170)
+    hud.Size = 17
+    hud.Outline = true
+    hud.Color = Color3.fromRGB(235, 245, 255)
+    hud.Visible = false
+    function state.Stop()
+        if not state.Running then return end
+        state.Running = false
+        if state.Render then state.Render:Disconnect() end
+        hud:Remove()
+        for _, slot in ipairs(state.Pool) do
+            slot.Box:Remove()
+            slot.Tag:Remove()
+        end
     end
-    return current
-end
-task.spawn(function()
-    while state.Running do
-        local monsters = {}
-        local boxes = workspace:FindFirstChild("ArenaMonsterBoxes")
-        local monsterCount = 0
-        local nearest = math.huge
+    task.spawn(function()
+        while state.Running do
+            local monsters = {}
+            local boxes = workspace:FindFirstChild("ArenaMonsterBoxes")
+            local monsterCount = 0
+            local nearest = math.huge
+            local camera = workspace:FindFirstChild("Camera")
+            local origin = camera and camera.Position
+            if boxes then
+                for _, part in ipairs(boxes:GetChildren()) do
+                    if part.ClassName == "Part" then
+                        monsterCount = monsterCount + 1
+                        if #monsters < MONSTER_LIMIT then monsters[#monsters + 1] = part end
+                        local position = part.Position
+                        if origin and position and position.Y > -5000 then
+                            nearest = math.min(nearest, (position - origin).Magnitude)
+                        end
+                    end
+                end
+            end
+            local drops = {}
+            local folder = workspace:FindFirstChild("ArenaDrops")
+            if folder then
+                for _, model in ipairs(folder:GetChildren()) do
+                    local part = model.PrimaryPart
+                    if not part then
+                        for _, child in ipairs(model:GetChildren()) do
+                            if child.ClassName == "MeshPart" or child.ClassName == "Part" then part = child break end
+                        end
+                    end
+                    if part then
+                        drops[#drops + 1] = {Part = part, Name = string.gsub(model.Name, "_Bonus$", "")}
+                        if #drops >= DROP_LIMIT then break end
+                    end
+                end
+            end
+            state.Monsters = monsters
+            state.Drops = drops
+            state.MonsterCount = monsterCount
+            local gui = player:FindFirstChild("PlayerGui")
+            local arena = gui and gui:FindFirstChild("ArenaHud")
+            local container = findPath(arena, {"UiRoot", "UI Root (2D)", "Camera", "Interface", "TopAnchor", "Survival_Container"})
+            local wave = findPath(container, {"WaveSurvivalLabel", "Label"})
+            local score = findPath(container, {"ScoreSurvivalLabel", "Label"})
+            local warning = nearest < (state.WarningDistance or 20)
+            hud.Color = warning and Color3.fromRGB(255, 100, 80) or Color3.fromRGB(235, 245, 255)
+            hud.Text = (wave and wave.Text or "ARENA") .. "   Score " .. (score and score.Text or "?") ..
+                "\nMonster hitboxes " .. tostring(monsterCount) .. "   Drops " .. tostring(#drops) ..
+                "\n" .. (nearest == math.huge and "No nearby monster data" or
+                    (warning and "DANGER  " or "Nearest monster  ") .. tostring(math.floor(nearest)) .. " studs from camera") ..
+                "\nArena helper"
+            hud.Visible = state.HudEnabled
+            task.wait(0.4)
+        end
+    end)
+    state.Render = RunService.RenderStepped:Connect(function()
         local camera = workspace:FindFirstChild("Camera")
-        local origin = camera and camera.Position
-        if boxes then
-            for _, part in ipairs(boxes:GetChildren()) do
-                if part.ClassName == "Part" then
-                    monsterCount = monsterCount + 1
-                    if #monsters < MONSTER_LIMIT then monsters[#monsters + 1] = part end
-                    local position = part.Position
-                    if origin and position and position.Y > -5000 then
-                        nearest = math.min(nearest, (position - origin).Magnitude)
+        local used = 0
+        if state.Enabled and state.MonstersEnabled ~= false and camera then
+            local origin = camera.Position
+            for _, part in ipairs(state.Monsters) do
+                local position = part.Position
+                local size = part.Size
+                if position and size and position.Y > -5000 and position.Magnitude < 1000000 then
+                    local top, visibleTop = WorldToScreen(position + Vector3.new(0, size.Y / 2, 0))
+                    local bottom, visibleBottom = WorldToScreen(position - Vector3.new(0, size.Y / 2, 0))
+                    local height = bottom.Y - top.Y
+                    if visibleTop and visibleBottom and height > 2 and height < 2000 then
+                        used = used + 1
+                        local slot = state.Pool[used]
+                        local width = height * math.max(size.X, size.Z) / math.max(size.Y, 0.1)
+                        slot.Box.Position = Vector2.new(top.X - width / 2, top.Y)
+                        slot.Box.Size = Vector2.new(width, height)
+                        slot.Box.Visible = true
+                        slot.Tag.Text = "Monster [" .. tostring(math.floor((position - origin).Magnitude)) .. "]"
+                        slot.Tag.Position = Vector2.new(top.X, top.Y - 17)
+                        slot.Tag.Visible = true
                     end
                 end
             end
         end
-        local drops = {}
-        local folder = workspace:FindFirstChild("ArenaDrops")
-        if folder then
-            for _, model in ipairs(folder:GetChildren()) do
-                local part = model.PrimaryPart
-                if not part then
-                    for _, child in ipairs(model:GetChildren()) do
-                        if child.ClassName == "MeshPart" or child.ClassName == "Part" then part = child break end
+        for i = used + 1, MONSTER_LIMIT do
+            state.Pool[i].Box.Visible = false
+            state.Pool[i].Tag.Visible = false
+        end
+        local usedDrops = 0
+        if state.Enabled and state.DropsEnabled ~= false and camera then
+            for _, drop in ipairs(state.Drops) do
+                local position = drop.Part.Position
+                if position then
+                    local screen, visible = WorldToScreen(position)
+                    if visible then
+                        usedDrops = usedDrops + 1
+                        local slot = state.Pool[MONSTER_LIMIT + usedDrops]
+                        slot.Tag.Position = screen
+                        slot.Tag.Text = drop.Name .. " [" .. tostring(math.floor((position - camera.Position).Magnitude)) .. " studs]"
+                        slot.Tag.Visible = true
                     end
                 end
-                if part then
-                    drops[#drops + 1] = {Part = part, Name = string.gsub(model.Name, "_Bonus$", "")}
-                    if #drops >= DROP_LIMIT then break end
-                end
             end
         end
-        state.Monsters = monsters
-        state.Drops = drops
-        state.MonsterCount = monsterCount
-        local gui = player:FindFirstChild("PlayerGui")
-        local arena = gui and gui:FindFirstChild("ArenaHud")
-        local container = findPath(arena, {"UiRoot", "UI Root (2D)", "Camera", "Interface", "TopAnchor", "Survival_Container"})
-        local wave = findPath(container, {"WaveSurvivalLabel", "Label"})
-        local score = findPath(container, {"ScoreSurvivalLabel", "Label"})
-        local warning = nearest < (state.WarningDistance or 20)
-        hud.Color = warning and Color3.fromRGB(255, 100, 80) or Color3.fromRGB(235, 245, 255)
-        hud.Text = (wave and wave.Text or "ARENA") .. "   Score " .. (score and score.Text or "?") ..
-            "\nMonster hitboxes " .. tostring(monsterCount) .. "   Drops " .. tostring(#drops) ..
-            "\n" .. (nearest == math.huge and "No nearby monster data" or
-                (warning and "DANGER  " or "Nearest monster  ") .. tostring(math.floor(nearest)) .. " studs from camera") ..
-            "\nArena helper"
-        hud.Visible = state.HudEnabled
-        task.wait(0.4)
-    end
-end)
-state.Render = RunService.RenderStepped:Connect(function()
-    local camera = workspace:FindFirstChild("Camera")
-    local used = 0
-    if state.Enabled and state.MonstersEnabled ~= false and camera then
-        local origin = camera.Position
-        for _, part in ipairs(state.Monsters) do
-            local position = part.Position
-            local size = part.Size
-            if position and size and position.Y > -5000 and position.Magnitude < 1000000 then
-                local top, visibleTop = WorldToScreen(position + Vector3.new(0, size.Y / 2, 0))
-                local bottom, visibleBottom = WorldToScreen(position - Vector3.new(0, size.Y / 2, 0))
-                local height = bottom.Y - top.Y
-                if visibleTop and visibleBottom and height > 2 and height < 2000 then
-                    used = used + 1
-                    local slot = state.Pool[used]
-                    local width = height * math.max(size.X, size.Z) / math.max(size.Y, 0.1)
-                    slot.Box.Position = Vector2.new(top.X - width / 2, top.Y)
-                    slot.Box.Size = Vector2.new(width, height)
-                    slot.Box.Visible = true
-                    slot.Tag.Text = "Monster [" .. tostring(math.floor((position - origin).Magnitude)) .. "]"
-                    slot.Tag.Position = Vector2.new(top.X, top.Y - 17)
-                    slot.Tag.Visible = true
-                end
-            end
+        for i = usedDrops + 1, DROP_LIMIT do
+            state.Pool[MONSTER_LIMIT + i].Tag.Visible = false
         end
-    end
-    for i = used + 1, MONSTER_LIMIT do
-        state.Pool[i].Box.Visible = false
-        state.Pool[i].Tag.Visible = false
-    end
-    local usedDrops = 0
-    if state.Enabled and state.DropsEnabled ~= false and camera then
-        for _, drop in ipairs(state.Drops) do
-            local position = drop.Part.Position
-            if position then
-                local screen, visible = WorldToScreen(position)
-                if visible then
-                    usedDrops = usedDrops + 1
-                    local slot = state.Pool[MONSTER_LIMIT + usedDrops]
-                    slot.Tag.Position = screen
-                    slot.Tag.Text = drop.Name .. " [" .. tostring(math.floor((position - camera.Position).Magnitude)) .. " studs]"
-                    slot.Tag.Visible = true
-                end
-            end
-        end
-    end
-    for i = usedDrops + 1, DROP_LIMIT do
-        state.Pool[MONSTER_LIMIT + i].Tag.Visible = false
-    end
-end)
+    end)
 
-    state.Enabled = false
-    state.HudEnabled = false
     return state
 end
 local function startQuest()
-local player = game:GetService("Players").LocalPlayer
-local input = game:GetService("UserInputService")
-local data = game:GetService("ReplicatedStorage"):FindFirstChild("Net")
-local claimRemote = data and data:FindFirstChild("Data.ClaimQuest")
-local state = {Running = true, Visible = true, Busy = false, Rows = {}, Results = {}, Claimed = {}}
-_G.QuestHelper = state
-local text = Drawing.new("Text")
-text.Position = Vector2.new(24, 300)
-text.Size = 15
-text.Color = Color3.fromRGB(170, 255, 200)
-text.Outline = true
-text.Visible = true
-local function findPath(root, names)
-    for _, name in ipairs(names) do root = root and root:FindFirstChild(name) end
-    return root
-end
-local function readRows()
-    local gui = player:FindFirstChild("PlayerGui")
-    local panel = gui and gui:FindFirstChild("DailyQuests")
-    local tableNode = findPath(panel, {"UiRoot", "DailyQuests", "Panel", "Clip", "Content", "QuestsTable"})
-    local nodes = {}
-    if tableNode then
-        for _, child in ipairs(tableNode:GetChildren()) do
-            if child.Name == "DailyTab" then nodes[#nodes + 1] = child end
+    local player = game:GetService("Players").LocalPlayer
+    local state = {Running = true, Visible = true, Busy = false, Rows = {}, Results = {}, Tried = {}, Labels = {}}
+    _G.QuestHelper = state
+    local text = Drawing.new("Text")
+    text.Position = Vector2.new(24, 300)
+    text.Size = 15
+    text.Color = Color3.fromRGB(170, 255, 200)
+    text.Outline = true
+    text.Visible = true
+    local function readRows()
+        local gui = player:FindFirstChild("PlayerGui")
+        local panel = gui and gui:FindFirstChild("DailyQuests")
+        local tableNode = findPath(panel, {"UiRoot", "DailyQuests", "Panel", "Clip", "Content", "QuestsTable"})
+        local nodes = {}
+        if tableNode then
+            for _, child in ipairs(tableNode:GetChildren()) do
+                if child.Name == "DailyTab" then nodes[#nodes + 1] = child end
+            end
         end
-    end
-    table.sort(nodes, function(a, b) return (a:GetAttribute("n") or 0) < (b:GetAttribute("n") or 0) end)
-    local rows = {}
-    for slot, node in ipairs(nodes) do
-        local mission = findPath(node, {"LabelMission", "Label"})
-        local progress = findPath(node, {"ContainerProgress", "Label", "Label"})
-        local progressText = progress and progress.Text or ""
-        local count, goal = string.match(progressText, "(%d+)%s*/%s*(%d+)")
-        if not count then
-            for _, child in ipairs(node:GetDescendants()) do
-                if child.ClassName == "TextLabel" then
-                    local a, b = string.match(child.Text or "", "^(%d+)%s*/%s*(%d+)$")
-                    if a then count, goal, progressText = a, b, child.Text break end
+        table.sort(nodes, function(a, b) return (a:GetAttribute("n") or 0) < (b:GetAttribute("n") or 0) end)
+        local rows = {}
+        for slot, node in ipairs(nodes) do
+            local mission = findPath(node, {"LabelMission", "Label"})
+            local progress = findPath(node, {"ContainerProgress", "Label", "Label"})
+            local progressText = progress and progress.Text or ""
+            local count, goal = string.match(progressText, "(%d+)%s*/%s*(%d+)")
+            local cached = state.Labels[slot]
+            if not count and cached and cached.Parent then
+                count, goal = string.match(cached.Text or "", "^(%d+)%s*/%s*(%d+)$")
+                if count then progressText = cached.Text end
+            end
+            if not count then
+                for _, child in ipairs(node:GetDescendants()) do
+                    if child.ClassName == "TextLabel" then
+                        local a, b = string.match(child.Text or "", "^(%d+)%s*/%s*(%d+)$")
+                        if a then count, goal, progressText, state.Labels[slot] = a, b, child.Text, child break end
+                    end
                 end
             end
-        end
-        if mission and count then
-            rows[#rows + 1] = {
-                Slot = slot, Name = mission.Text, Count = tonumber(count), Goal = tonumber(goal),
-                Progress = progressText, Key = tostring(slot) .. ":" .. mission.Text
-            }
-        end
-    end
-    return rows
-end
-function state.Claim()
-    if state.Busy or not state.Running then return end
-    state.Busy = true
-    task.spawn(function()
-        local rows = readRows()
-        local attempts = 0
-        for _, row in ipairs(rows) do
-            if not state.Running then break end
-            if row.Goal > 0 and row.Count >= row.Goal and not state.Claimed[row.Key] and claimRemote then
-                attempts = attempts + 1
-                local ok, result = pcall(function() return claimRemote:InvokeServer(row.Slot) end)
-                local status = ok and (result == true and "request sent, award unverified" or tostring(result)) or "request failed"
-                state.Results[row.Key] = status
-                if result == true or status == "ok" or status == "claimed" then state.Claimed[row.Key] = true end
-                print("Quest slot", row.Slot, status)
-                task.wait(0.5)
+            if mission and count then
+                rows[#rows + 1] = {
+                    Slot = slot, Name = mission.Text, Count = tonumber(count), Goal = tonumber(goal),
+                    Progress = progressText, Key = tostring(slot) .. ":" .. mission.Text
+                }
             end
         end
-        if attempts == 0 then print("No displayed completed quests to claim") end
-        state.Busy = false
-    end)
-end
-function state.Stop()
-    if not state.Running then return end
-    state.Running = false
-    if state.Input then state.Input:Disconnect() end
-    text:Remove()
-end
-task.spawn(function()
-    while state.Running do
-        local rows = readRows()
-        state.Rows = rows
-        local lines = {"QUEST REWARDS"}
-        for _, row in ipairs(rows) do
-            local status = state.Results[row.Key]
-            local remaining = math.max(0, row.Goal - row.Count)
-            lines[#lines + 1] = string.gsub(row.Name, "\n", " ") .. "  " .. row.Progress
-            lines[#lines + 1] = status and ("Server response  " .. status) or
-                (remaining == 0 and "Complete progress, claim status unchecked" or tostring(remaining) .. " remaining")
-        end
-        if #rows == 0 then lines[#lines + 1] = "Waiting for quest data" end
-        if state.Busy then lines[#lines + 1] = "Claiming..." end
-        text.Text = table.concat(lines, "\n")
-        text.Visible = state.Visible
-        task.wait(1)
+        return rows
     end
-end)
+    function state.Claim()
+        if state.Busy or not state.Running then return "Claim pass already running" end
+        local claimRemote = findPath(game:GetService("ReplicatedStorage"), {"Net", "Data.ClaimQuest"})
+        if not claimRemote then return "Claim remote Net.Data.ClaimQuest not found yet" end
+        state.Busy = true
+        task.spawn(function()
+            local rows = readRows()
+            local attempts = 0
+            for _, row in ipairs(rows) do
+                if not state.Running then break end
+                local recent = state.Tried[row.Key] and tick() - state.Tried[row.Key] < 30
+                if row.Goal > 0 and row.Count >= row.Goal and not recent then
+                    attempts = attempts + 1
+                    state.Tried[row.Key] = tick()
+                    local ok, result = pcall(function() return claimRemote:InvokeServer(row.Slot) end)
+                    local status = ok and (result == true and "request sent, award unverified" or tostring(result)) or "request failed"
+                    state.Results[row.Key] = status
+                    print("Quest slot " .. tostring(row.Slot) .. " " .. status)
+                    task.wait(0.5)
+                end
+            end
+            if attempts == 0 then print("No displayed completed quests to claim") end
+            state.Busy = false
+        end)
+        return "Claim pass requested. Matcha's boolean response leaves awards unverified."
+    end
+    function state.Stop()
+        if not state.Running then return end
+        state.Running = false
+        text:Remove()
+    end
+    task.spawn(function()
+        while state.Running do
+            local rows = readRows()
+            state.Rows = rows
+            local lines = {"QUEST REWARDS"}
+            for _, row in ipairs(rows) do
+                local status = state.Results[row.Key]
+                local remaining = math.max(0, row.Goal - row.Count)
+                lines[#lines + 1] = string.gsub(row.Name, "\n", " ") .. "  " .. row.Progress
+                lines[#lines + 1] = status and ("Server response  " .. status) or
+                    (remaining == 0 and "Complete progress, claim status unchecked" or tostring(remaining) .. " remaining")
+            end
+            if #rows == 0 then lines[#lines + 1] = "Waiting for quest data" end
+            if state.Busy then lines[#lines + 1] = "Claiming..." end
+            text.Text = table.concat(lines, "\n")
+            text.Visible = state.Visible
+            task.wait(1)
+        end
+    end)
 
     return state
 end
@@ -3057,16 +3052,30 @@ local function getPlayer()
         s.MaxDistance = options.VGMaxDistance and options.VGMaxDistance.Value or 1500
         s.TextSize = options.VGTextSize and options.VGTextSize.Value or 13
         s.LineThickness = options.VGLineWidth and options.VGLineWidth.Value or 1
-        local palette = {Pink = Color3.fromRGB(255, 115, 120), Red = Color3.fromRGB(255, 65, 65), Cyan = Color3.fromRGB(85, 225, 255), Green = Color3.fromRGB(100, 255, 150), White = Color3.fromRGB(240, 240, 245)}
-        s.EnemyColor = palette[options.VGColor and options.VGColor.Value or "Pink"]
+        s.EnemyColor = colors[options.VGColor and options.VGColor.Value or "Pink"]
     end
     return panel.Player
 end
+local function running(s)
+    return s and s.Running and s or nil
+end
+local function optionValue(id)
+    local option = UI.Options[id]
+    return option and option.Value
+end
+local function syncArena()
+    local s = running(panel.Arena)
+    if not s then return end
+    s.MonstersEnabled = optionValue("VGMonsters") == true
+    s.DropsEnabled = optionValue("VGDrops") == true
+    s.HudEnabled = optionValue("VGArenaHud") == true
+    s.WarningDistance = optionValue("VGWarning") or 20
+    s.Enabled = s.MonstersEnabled or s.DropsEnabled
+    if not (s.Enabled or s.HudEnabled) then s.Stop() end
+end
 local function getArena()
-    if not panel.Arena or not panel.Arena.Running then
-        panel.Arena = startArena()
-        panel.Arena.WarningDistance = UI.Options.VGWarning and UI.Options.VGWarning.Value or 20
-    end
+    if not running(panel.Arena) then panel.Arena = startArena() end
+    syncArena()
     return panel.Arena
 end
 local function getQuest()
@@ -3090,13 +3099,17 @@ local function validEntry(entry, keys)
     return keys.forwardSpeed and keys.jumpSpeed and keys.doubleJumpFactor
 end
 local function restore(entries)
-    if panel.MovementJob ~= tostring(game.JobId) then return end
+    if #entries == 0 then return nil end
+    if panel.MovementJob ~= tostring(game.JobId) then return "server changed, nothing restored" end
+    local restored = 0
     for _, item in ipairs(entries) do
         local current, keys = readField(item.Entry)
         if validEntry(item.Entry, keys) and tostring(current) == tostring(item.Applied) then
             applygc({item.Entry}, item.Entry.key, item.Original)
+            restored = restored + 1
         end
     end
+    return "restored " .. restored .. " of " .. #entries .. " tables"
 end
 local function scanMovement()
     if panel.Busy then report("Movement scan already running") return end
@@ -3149,9 +3162,9 @@ function panel.ApplyDouble()
     report("Jump flag applied to " .. #panel.Double .. " tables. Extra jump needs an in-game check.")
 end
 function panel.RestoreDouble()
-    restore(panel.Double)
+    local result = restore(panel.Double)
     panel.Double = {}
-    report("Original jump flags restored where the matching tables remain readable")
+    report(result and ("Jump flags " .. result) or "Jump flags were not changed")
 end
 function panel.LowGravity()
     if panel.Busy then report("Wait for the movement scan") return end
@@ -3163,7 +3176,7 @@ function panel.LowGravity()
     for _, item in ipairs(panel.Candidates.Gravity) do
         local _, keys = readField(item.Entry)
         if validEntry(item.Entry, keys) then
-            local value = math.min(10, item.Original)
+            local value = item.Original * 0.35
             applygc({item.Entry}, "gravity", value)
             item.Applied = value
             panel.Gravity[#panel.Gravity + 1] = item
@@ -3173,20 +3186,24 @@ function panel.LowGravity()
     report("Low gravity test started for 30 seconds on " .. #panel.Gravity .. " tables")
 end
 function panel.RestoreGravity()
-    restore(panel.Gravity)
+    local result = restore(panel.Gravity)
     panel.Gravity = {}
     panel.LowUntil = nil
-    report("Original gravity restored where the matching tables remain readable")
+    report(result and ("Gravity " .. result) or "Gravity was not changed")
 end
 function panel.StopFeatures()
+    local suppressed = panel.SuppressSave
+    panel.SuppressSave = true
     for _, control in ipairs(panel.Controls) do control:Set(false) end
+    panel.SuppressSave = suppressed
     for _, state in ipairs({panel.Player or {}, panel.Arena or {}, panel.Quest or {}}) do
         if state.Stop then state.Stop() end
     end
-    panel.RestoreDouble()
-    panel.RestoreGravity()
+    local jump = restore(panel.Double)
+    local gravity = restore(panel.Gravity)
+    panel.Double, panel.Gravity, panel.LowUntil = {}, {}, nil
     setrobloxinput(true)
-    report("Features stopped and movement restoration requested")
+    report("Features stopped. Jump: " .. (jump or "untouched") .. ". Gravity: " .. (gravity or "untouched") .. ". Saved settings kept.")
 end
 function panel.Stop()
     if not panel.Running then return end
@@ -3218,36 +3235,32 @@ actions:AddButton({Title = "Stop features and restore movement", Callback = pane
 actions:AddButton({Title = "Unload panel", Callback = panel.Stop})
 local playersTab = window:AddTab("Player ESP")
 local markers = playersTab:AddSection("Player markers", "Full")
+local function playerSetting(key, map)
+    return function(value)
+        local s = running(panel.Player)
+        if s then s[key] = map and map(value) or value end
+    end
+end
 toggle(markers, "VGPlayer", "Enemy corner markers", function(value)
-    if value then getPlayer().Enabled = true elseif panel.Player then panel.Player.Enabled = false end
+    if value then getPlayer().Enabled = true elseif running(panel.Player) then panel.Player.Stop() end
 end)
-toggle(markers, "VGNames", "Hide player names", function(value) getPlayer().ShowNames = not value end)
-toggle(markers, "VGUnknown", "Hide players with unknown teams", function(value) getPlayer().ShowUnknown = not value end)
-toggle(markers, "VGDistance", "Show distance", function(value) getPlayer().ShowDistance = value end)
-markers:AddSlider({Id = "VGMaxDistance", Title = "Maximum distance", Min = 100, Max = 2000, Default = 1500, Decimals = 0, Suffix = " studs"}):OnChanged(function(value) getPlayer().MaxDistance = value end)
-markers:AddSlider({Id = "VGTextSize", Title = "Name text size", Min = 11, Max = 20, Default = 13, Decimals = 0}):OnChanged(function(value) getPlayer().TextSize = value end)
-markers:AddSlider({Id = "VGLineWidth", Title = "Corner line thickness", Min = 1, Max = 3, Default = 1, Decimals = 0}):OnChanged(function(value) getPlayer().LineThickness = value end)
-local colors = {Pink = Color3.fromRGB(255, 115, 120), Red = Color3.fromRGB(255, 65, 65), Cyan = Color3.fromRGB(85, 225, 255), Green = Color3.fromRGB(100, 255, 150), White = Color3.fromRGB(240, 240, 245)}
-markers:AddDropdown({Id = "VGColor", Title = "Enemy color", Values = {"Pink", "Red", "Cyan", "Green", "White"}, Default = "Pink"}):OnChanged(function(value) getPlayer().EnemyColor = colors[value] end)
+toggle(markers, "VGNames", "Hide player names", playerSetting("ShowNames", function(value) return not value end))
+toggle(markers, "VGUnknown", "Hide players with unknown teams", playerSetting("ShowUnknown", function(value) return not value end))
+toggle(markers, "VGDistance", "Show distance", playerSetting("ShowDistance"))
+markers:AddSlider({Id = "VGMaxDistance", Title = "Maximum distance", Min = 100, Max = 2000, Default = 1500, Decimals = 0, Suffix = " studs"}):OnChanged(playerSetting("MaxDistance"))
+markers:AddSlider({Id = "VGTextSize", Title = "Name text size", Min = 11, Max = 20, Default = 13, Decimals = 0}):OnChanged(playerSetting("TextSize"))
+markers:AddSlider({Id = "VGLineWidth", Title = "Corner line thickness", Min = 1, Max = 3, Default = 1, Decimals = 0}):OnChanged(playerSetting("LineThickness"))
+markers:AddDropdown({Id = "VGColor", Title = "Enemy color", Values = {"Pink", "Red", "Cyan", "Green", "White"}, Default = "Pink"}):OnChanged(playerSetting("EnemyColor", function(value) return colors[value] end))
 markers:AddParagraph({Title = "Team identification", Content = "Amber marks unknown teams. Known teammates are hidden. Nickname links come from the game's name tags. Visual settings save automatically to this computer."})
 local arenaTab = window:AddTab("Arena")
 local arenaSection = arenaTab:AddSection("Arena overlay", "Full")
-toggle(arenaSection, "VGMonsters", "Monster boxes", function(value)
-    local s = getArena()
-    s.MonstersEnabled = value
-    if s.DropsEnabled == nil then s.DropsEnabled = false end
-    s.Enabled = s.MonstersEnabled or s.DropsEnabled
-end)
-toggle(arenaSection, "VGDrops", "Weapon pickup labels", function(value)
-    local s = getArena()
-    s.DropsEnabled = value
-    if s.MonstersEnabled == nil then s.MonstersEnabled = false end
-    s.Enabled = s.MonstersEnabled or s.DropsEnabled
-end)
-toggle(arenaSection, "VGArenaHud", "Wave and nearby danger HUD", function(value) getArena().HudEnabled = value end)
-arenaSection:AddSlider({Id = "VGWarning", Title = "Danger distance", Min = 5, Max = 50, Default = 20, Decimals = 0, Suffix = " studs"}):OnChanged(function(value)
-    getArena().WarningDistance = value
-end)
+local function arenaToggle(value)
+    if value then getArena() else syncArena() end
+end
+toggle(arenaSection, "VGMonsters", "Monster boxes", arenaToggle)
+toggle(arenaSection, "VGDrops", "Weapon pickup labels", arenaToggle)
+toggle(arenaSection, "VGArenaHud", "Wave and nearby danger HUD", arenaToggle)
+arenaSection:AddSlider({Id = "VGWarning", Title = "Danger distance", Min = 5, Max = 50, Default = 20, Decimals = 0, Suffix = " studs"}):OnChanged(syncArena)
 local movementTab = window:AddTab("Movement")
 local movement = movementTab:AddSection("Movement tests", "Full")
 movement:AddParagraph({Title = "After joining or respawning", Content = "Scan movement once before applying a setting. Jump flag writes are verified separately from the extra jump's behavior."})
@@ -3265,22 +3278,26 @@ end)
 quests:AddButton({Title = "Claim completed daily quests", Callback = function()
     local s = getQuest()
     s.Visible = UI.Options.VGQuests.Value
-    s.Claim()
-    report("Claim pass requested. Matcha's boolean response leaves awards unverified.")
+    report(s.Claim())
 end})
 local questLabels = {}
 for i = 1, 3 do questLabels[i] = quests:AddParagraph({Title = "Quest " .. i, Content = "Enable tracker to read progress"}) end
 quests:AddParagraph({Title = "Claim status", Content = "Claims use the game's daily quest endpoint. The server decides eligibility. Matcha returns a transport boolean here, so check your wallet or quest screen to confirm rewards."})
 if type(saved.Options) == "table" then
+    panel.SuppressSave = true
     for id, value in pairs(saved.Options) do
         local clean = cleanSetting(id, value)
         local option = UI.Options[id]
         if clean ~= nil and option then option:Set(clean) end
     end
+    panel.SuppressSave = false
     panel.Message = "Saved visual settings restored"
 end
 actions:AddLabel("Visual settings save automatically")
-panel.SaveSettings()
+for id in pairs(settingRules) do
+    local option = UI.Options[id]
+    if option then option:OnChanged(function() panel.SaveSettings() end) end
+end
 task.spawn(function()
     while panel.Running do
         if panel.LowUntil and tick() >= panel.LowUntil then panel.RestoreGravity() end
@@ -3305,7 +3322,6 @@ task.spawn(function()
                 label:SetContent(row and (row.Name .. "\n" .. row.Progress .. "\n" .. (panel.Quest.Results[row.Key] or "Claim status unchecked")) or "Waiting for quest data")
             end
         end
-        panel.SaveSettings()
         task.wait(1)
     end
 end)
