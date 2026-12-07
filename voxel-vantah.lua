@@ -2600,6 +2600,7 @@ if isfile(settingsPath) then
     local ok, value = pcall(function() return Http:JSONDecode(readfile(settingsPath)) end)
     if ok and type(value) == "table" and value.Version == 1 then saved = value end
 end
+if type(saved.AimRate) == "number" and saved.AimRate > 0.00001 and saved.AimRate < 0.1 then panel.AimRate = saved.AimRate end
 local settingRules = {
     VGPlayer = {Kind = "boolean"}, VGNames = {Kind = "boolean"}, VGUnknown = {Kind = "boolean"},
     VGDistance = {Kind = "boolean"}, VGMonsters = {Kind = "boolean"}, VGDrops = {Kind = "boolean"},
@@ -2608,7 +2609,14 @@ local settingRules = {
     VGMaxDistance = {Kind = "number", Min = 100, Max = 2000},
     VGTextSize = {Kind = "number", Min = 11, Max = 20},
     VGLineWidth = {Kind = "number", Min = 1, Max = 3},
-    VGColor = {Kind = "string", Values = {Pink = true, Red = true, Cyan = true, Green = true, White = true}}
+    VGColor = {Kind = "string", Values = {Pink = true, Red = true, Cyan = true, Green = true, White = true}},
+    VGAim = {Kind = "boolean"}, VGAimCircle = {Kind = "boolean"}, VGAimWalls = {Kind = "boolean"}, VGAimUnknown = {Kind = "boolean"},
+    VGAimFov = {Kind = "number", Min = 20, Max = 500},
+    VGAimSmooth = {Kind = "number", Min = 1, Max = 20},
+    VGAimKey = {Kind = "string", Values = {["Right mouse"] = true, ["Left mouse"] = true, ["Mouse 4"] = true, ["Mouse 5"] = true, Shift = true, Alt = true, Always = true}},
+    VGAimPart = {Kind = "string", Values = {Head = true, Body = true}},
+    VGZoom = {Kind = "boolean"},
+    VGZoomFov = {Kind = "number", Min = 15, Max = 60}
 }
 local function cleanSetting(id, value)
     local rule = settingRules[id]
@@ -2624,7 +2632,7 @@ local lastSaved = nil
 local backedUpSettings = false
 function panel.SaveSettings()
     if panel.SuppressSave then return end
-    local values = {Version = 1, Options = {}}
+    local values = {Version = 1, Options = {}, AimRate = panel.AimRate}
     for id in pairs(settingRules) do
         local option = UI.Options[id]
         if option then values.Options[id] = cleanSetting(id, option.Value) end
@@ -2697,6 +2705,16 @@ local function startPlayer()
                     end
                 end
             end
+            local boardTeams = {}
+            local ranks = findPath(gui, {"NetworkStartTableNGUI", "UiRoot", "NetworkStartTableNGUI", "Camera", "TableRanks", "Ranks", "Center", "RanksPanel"})
+            local teamBoard = ranks and findPath(ranks, {"FonTableTeam"})
+            if teamBoard then
+                for i=0,11 do
+                    local nick = findPath(ranks, {"PlayerButton" .. i, "nickLabel", "Label"})
+                    local nickText = nick and nick.Text
+                    if nickText and nickText ~= "" then boardTeams[nickText] = i < 6 and 1 or 2 end
+                end
+            end
             local targets = {}
             local unknown = 0
             local localId = tostring(player.UserId)
@@ -2708,6 +2726,7 @@ local function startPlayer()
                         local rawId = model:GetAttribute("UserId")
                         local id = rawId and tostring(rawId) or ids[model.Name] or state.Aliases[model.Name]
                         local team = id and teams[id]
+                        if team == nil then team = boardTeams[model.Name] end
                         local teammate = myTeam ~= nil and myTeam ~= 0 and team == myTeam
                         if id ~= localId and model.Name ~= player.Name and not teammate then
                             local body = model:FindFirstChild("player")
@@ -3053,6 +3072,7 @@ local function getPlayer()
         s.TextSize = options.VGTextSize and options.VGTextSize.Value or 13
         s.LineThickness = options.VGLineWidth and options.VGLineWidth.Value or 1
         s.EnemyColor = colors[options.VGColor and options.VGColor.Value or "Pink"]
+        s.Enabled = options.VGPlayer and options.VGPlayer.Value or false
     end
     return panel.Player
 end
@@ -3084,7 +3104,176 @@ local function getQuest()
 end
 local function report(message)
     panel.Message = message
-    print("Voxel panel", message)
+    print("Voxel panel " .. tostring(message))
+end
+local aimKeys = {["Mouse 4"] = 0x05, ["Mouse 5"] = 0x06, Shift = 0x10, Alt = 0x12}
+local function lookAngles(camera)
+    local look = camera.CFrame.LookVector
+    return math.atan2(-look.X, -look.Z), math.asin(math.clamp(look.Y, -1, 1))
+end
+local function wrapAngle(angle)
+    return (angle + math.pi) % (2 * math.pi) - math.pi
+end
+local function startAim()
+    local RunService = game:GetService("RunService")
+    local state = {Running = true}
+    local circle = Drawing.new("Circle")
+    circle.Thickness = 1
+    circle.NumSides = 48
+    circle.Filled = false
+    circle.Transparency = 0.4
+    circle.Color = Color3.fromRGB(255,255,255)
+    circle.Visible = false
+    local remainderX, remainderY = 0, 0
+    local lockedName = nil
+    local zooming = false
+    local baseFov = 70
+    local function held()
+        local key = optionValue("VGAimKey") or "Right mouse"
+        if key == "Always" then return true end
+        local ok, down = pcall(function()
+            if key == "Right mouse" then return ismouse2pressed() end
+            if key == "Left mouse" then return ismouse1pressed() end
+            return iskeypressed(aimKeys[key])
+        end)
+        return ok and down == true
+    end
+    local function clear(origin, point)
+        local direction = point - origin
+        local distance = direction.Magnitude
+        if distance < 4 then return true end
+        local unit = direction.Unit
+        local ok, hit = pcall(function() return workspace:Raycast(origin + unit * 3, unit * (distance - 3)) end)
+        if not ok or not hit then return true end
+        return hit.Distance >= distance - 5.5
+    end
+    local function zoomStep(camera, active)
+        local fov = camera.FieldOfView
+        if not fov then return end
+        local wanted = active and optionValue("VGZoom") == true and ismouse2pressed()
+        local zoomFov = optionValue("VGZoomFov") or 40
+        if wanted then
+            if zooming then
+                if math.abs(fov - zoomFov) > 0.5 then zooming = false end
+            elseif math.abs(fov - baseFov) < 0.5 then
+                camera.FieldOfView = zoomFov
+                zooming = true
+            end
+            return
+        end
+        if zooming and math.abs(fov - zoomFov) < 0.5 then camera.FieldOfView = baseFov end
+        zooming = false
+        if fov >= 50 and fov <= 120 then baseFov = fov end
+    end
+    local function aimStep(camera, active)
+        local on = optionValue("VGAim") == true
+        local viewport = camera.ViewportSize
+        local cx, cy = viewport.X / 2, viewport.Y / 2
+        local radius = optionValue("VGAimFov") or 120
+        circle.Visible = on and active and optionValue("VGAimCircle") == true
+        if circle.Visible then
+            circle.Position = Vector2.new(cx, cy)
+            circle.Radius = radius
+        end
+        if not (on and active and held()) then lockedName, remainderX, remainderY = nil, 0, 0 return end
+        local esp = running(panel.Player)
+        if not esp then return end
+        local origin = camera.Position
+        local useBody = optionValue("VGAimPart") == "Body"
+        local walls = optionValue("VGAimWalls") == true
+        local unknown = optionValue("VGAimUnknown") ~= false
+        local best, bestScore, bestX, bestY = nil, math.huge, 0, 0
+        for _, target in ipairs(esp.Targets) do
+            if unknown or not target.Unknown then
+                local point = (useBody and target.Root or target.Head).Position
+                if point and point.Magnitude < 100000 then
+                    local screen, visible = WorldToScreen(point)
+                    if visible then
+                        local dx, dy = screen.X - cx, screen.Y - cy
+                        local distance = math.sqrt(dx * dx + dy * dy)
+                        local locked = target.Name == lockedName
+                        local score = locked and distance * 0.5 or distance
+                        if distance <= (locked and radius * 1.5 or radius) and score < bestScore and (walls or clear(origin, point)) then
+                            best, bestScore, bestX, bestY = target, score, dx, dy
+                        end
+                    end
+                end
+            end
+        end
+        if not best then lockedName = nil return end
+        lockedName = best.Name
+        local focal = cy / math.tan(math.rad(camera.FieldOfView or 70) / 2)
+        local rate = panel.AimRate or 0.003
+        local smooth = optionValue("VGAimSmooth") or 4
+        local moveX = math.atan(bestX / focal) / rate / smooth + remainderX
+        local moveY = math.atan(bestY / focal) / rate / smooth + remainderY
+        moveX = math.clamp(moveX, -300, 300)
+        moveY = math.clamp(moveY, -300, 300)
+        local stepX = moveX >= 0 and math.floor(moveX) or math.ceil(moveX)
+        local stepY = moveY >= 0 and math.floor(moveY) or math.ceil(moveY)
+        remainderX, remainderY = moveX - stepX, moveY - stepY
+        if stepX ~= 0 or stepY ~= 0 then mousemoverel(stepX, stepY) end
+    end
+    function state.Stop()
+        if not state.Running then return end
+        state.Running = false
+        if state.Render then state.Render:Disconnect() end
+        local camera = workspace.CurrentCamera
+        if zooming and camera then pcall(function() camera.FieldOfView = baseFov end) end
+        circle:Remove()
+    end
+    state.Render = RunService.RenderStepped:Connect(function()
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local focusedGame = true
+        pcall(function() focusedGame = isrbxactive() ~= false end)
+        local active = focusedGame and not (panel.Window and panel.Window.Visible) and player:GetAttribute("Alive") == true and player:GetAttribute("InPlay") == true
+        local ok, err = pcall(function()
+            zoomStep(camera, active)
+            aimStep(camera, active)
+        end)
+        if not ok and not state.Failed then
+            state.Failed = true
+            report("Aim error: " .. tostring(err))
+        end
+    end)
+    return state
+end
+local function syncAim()
+    local wanted = optionValue("VGAim") == true or optionValue("VGZoom") == true
+    if wanted and not running(panel.Aim) then panel.Aim = startAim() end
+    if not wanted and running(panel.Aim) then panel.Aim.Stop() end
+    if optionValue("VGAim") == true then
+        getPlayer()
+    elseif running(panel.Player) and optionValue("VGPlayer") ~= true then
+        panel.Player.Stop()
+    end
+end
+local function calibrateAim()
+    if panel.Calibrating then report("Calibration already running") return end
+    panel.Calibrating = true
+    report("Calibrating: hide this panel with Insert and don't touch the mouse")
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local deadline = tick() + 10
+            while panel.Window.Visible and tick() < deadline do task.wait(0.1) end
+            if panel.Window.Visible then error("panel still open, close it with Insert within 10 seconds") end
+            task.wait(0.4)
+            if player:GetAttribute("Alive") ~= true then error("be alive in a match first") end
+            local camera = workspace.CurrentCamera
+            local yaw = lookAngles(camera)
+            mousemoverel(200, 0)
+            task.wait(0.35)
+            local after = lookAngles(camera)
+            mousemoverel(-200, 0)
+            local turned = math.abs(wrapAngle(after - yaw))
+            if turned < 0.01 then error("camera did not turn, make sure Roblox is focused") end
+            panel.AimRate = turned / 200
+            panel.SaveSettings()
+        end)
+        panel.Calibrating = false
+        if ok then report("Aim calibrated: " .. string.format("%.5f", panel.AimRate) .. " rad per pixel") else report("Calibration failed: " .. tostring(err)) end
+    end)
 end
 local function readField(entry)
     local keys, value = {}, nil
@@ -3196,7 +3385,7 @@ function panel.StopFeatures()
     panel.SuppressSave = true
     for _, control in ipairs(panel.Controls) do control:Set(false) end
     panel.SuppressSave = suppressed
-    for _, state in ipairs({panel.Player or {}, panel.Arena or {}, panel.Quest or {}}) do
+    for _, state in ipairs({panel.Player or {}, panel.Arena or {}, panel.Quest or {}, panel.Aim or {}}) do
         if state.Stop then state.Stop() end
     end
     local jump = restore(panel.Double)
@@ -3242,7 +3431,9 @@ local function playerSetting(key, map)
     end
 end
 toggle(markers, "VGPlayer", "Enemy corner markers", function(value)
-    if value then getPlayer().Enabled = true elseif running(panel.Player) then panel.Player.Stop() end
+    if value then getPlayer().Enabled = true return end
+    if not running(panel.Player) then return end
+    if optionValue("VGAim") == true then panel.Player.Enabled = false else panel.Player.Stop() end
 end)
 toggle(markers, "VGNames", "Hide player names", playerSetting("ShowNames", function(value) return not value end))
 toggle(markers, "VGUnknown", "Hide players with unknown teams", playerSetting("ShowUnknown", function(value) return not value end))
@@ -3252,6 +3443,22 @@ markers:AddSlider({Id = "VGTextSize", Title = "Name text size", Min = 11, Max = 
 markers:AddSlider({Id = "VGLineWidth", Title = "Corner line thickness", Min = 1, Max = 3, Default = 1, Decimals = 0}):OnChanged(playerSetting("LineThickness"))
 markers:AddDropdown({Id = "VGColor", Title = "Enemy color", Values = {"Pink", "Red", "Cyan", "Green", "White"}, Default = "Pink"}):OnChanged(playerSetting("EnemyColor", function(value) return colors[value] end))
 markers:AddParagraph({Title = "Team identification", Content = "Amber marks unknown teams. Known teammates are hidden. Nickname links come from the game's name tags. Visual settings save automatically to this computer."})
+local aimTab = window:AddTab("Aim")
+local aimSection = aimTab:AddSection("Aim lock", "Full")
+toggle(aimSection, "VGAim", "Aim lock while holding the aim key", syncAim)
+aimSection:AddDropdown({Id = "VGAimKey", Title = "Aim key", Values = {"Right mouse", "Left mouse", "Mouse 4", "Mouse 5", "Shift", "Alt", "Always"}, Default = "Right mouse"})
+aimSection:AddDropdown({Id = "VGAimPart", Title = "Aim at", Values = {"Head", "Body"}, Default = "Head"})
+aimSection:AddSlider({Id = "VGAimFov", Title = "Aim circle size", Min = 20, Max = 500, Default = 120, Decimals = 0, Suffix = " px"})
+aimSection:AddSlider({Id = "VGAimSmooth", Title = "Smoothness (1 = snap)", Min = 1, Max = 20, Default = 4, Decimals = 0})
+toggle(aimSection, "VGAimCircle", "Show aim circle", function() end)
+toggle(aimSection, "VGAimWalls", "Aim through walls", function() end)
+toggle(aimSection, "VGAimUnknown", "Aim at players with unknown teams", function() end)
+aimSection:AddButton({Title = "Calibrate mouse speed (in a match)", Callback = calibrateAim})
+aimSection:AddParagraph({Title = "Calibrate once", Content = "Press calibrate, close the panel with Insert and keep the mouse still. It turns the camera a little and measures your sensitivity. Calibrate again if you change mouse sensitivity in the game settings."})
+local zoomSection = aimTab:AddSection("Zoom", "Full")
+toggle(zoomSection, "VGZoom", "Right-click zoom for guns without a scope", syncAim)
+zoomSection:AddSlider({Id = "VGZoomFov", Title = "Zoom field of view", Min = 15, Max = 60, Default = 40, Decimals = 0})
+zoomSection:AddParagraph({Title = "How zoom works", Content = "Only your view zooms. Scoped guns keep the game's own zoom, and bullet spread does not change."})
 local arenaTab = window:AddTab("Arena")
 local arenaSection = arenaTab:AddSection("Arena overlay", "Full")
 local function arenaToggle(value)
