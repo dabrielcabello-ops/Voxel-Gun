@@ -2593,6 +2593,53 @@ loadLibrary()
 local UI = _G.VantaUI
 UI:SetBlockMode("Typing")
 setrobloxinput(true)
+local settingsPath = "VoxelVantaSettings.json"
+local Http = game:GetService("HttpService")
+local saved = {}
+if isfile(settingsPath) then
+    local ok, value = pcall(function() return Http:JSONDecode(readfile(settingsPath)) end)
+    if ok and type(value) == "table" and value.Version == 1 then saved = value end
+end
+local settingRules = {
+    VGPlayer = {Kind = "boolean"}, VGNames = {Kind = "boolean"}, VGUnknown = {Kind = "boolean"},
+    VGDistance = {Kind = "boolean"}, VGMonsters = {Kind = "boolean"}, VGDrops = {Kind = "boolean"},
+    VGArenaHud = {Kind = "boolean"}, VGQuests = {Kind = "boolean"},
+    VGWarning = {Kind = "number", Min = 5, Max = 50},
+    VGMaxDistance = {Kind = "number", Min = 100, Max = 2000},
+    VGTextSize = {Kind = "number", Min = 11, Max = 20},
+    VGLineWidth = {Kind = "number", Min = 1, Max = 3},
+    VGColor = {Kind = "string", Values = {Pink = true, Red = true, Cyan = true, Green = true, White = true}}
+}
+local function cleanSetting(id, value)
+    local rule = settingRules[id]
+    if not rule or type(value) ~= rule.Kind then return nil end
+    if rule.Kind == "number" then
+        if value ~= value or math.abs(value) == math.huge then return nil end
+        return math.clamp(value, rule.Min, rule.Max)
+    end
+    if rule.Values and not rule.Values[value] then return nil end
+    return value
+end
+local lastSaved = nil
+local backedUpSettings = false
+function panel.SaveSettings()
+    if panel.SuppressSave then return end
+    local values = {Version = 1, Options = {}}
+    for id in pairs(settingRules) do
+        local option = UI.Options[id]
+        if option then values.Options[id] = cleanSetting(id, option.Value) end
+    end
+    local encoded = Http:JSONEncode(values)
+    if encoded == lastSaved then return end
+    local ok, err = pcall(function()
+        if not backedUpSettings and isfile(settingsPath) then
+            writefile("VoxelVantaSettings.backup." .. tostring(math.floor(tick())) .. ".json", readfile(settingsPath))
+            backedUpSettings = true
+        end
+        writefile(settingsPath, encoded)
+    end)
+    if ok then lastSaved = encoded else panel.Message = "Settings save failed: " .. tostring(err) end
+end
 local function startPlayer()
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
@@ -2684,6 +2731,7 @@ task.spawn(function()
     end
 end)
 local function segment(line, x1, y1, x2, y2, color)
+    line.Thickness = state.LineThickness or 1
     line.From = Vector2.new(x1, y1)
     line.To = Vector2.new(x2, y2)
     line.Color = color
@@ -2708,7 +2756,7 @@ state.Render = RunService.RenderStepped:Connect(function()
                 local forward = (root - camera.Position):Dot(camera.CFrame.LookVector)
                 local height = bottom.Y - top.Y
                 local viewport = camera.ViewportSize
-                if forward > 0.5 and height > 4 and height < viewport.Y * 5 then
+                if (root - camera.Position).Magnitude <= (state.MaxDistance or 1500) and forward > 0.5 and height > 4 and height < viewport.Y * 5 then
                     local width = height * 0.46
                     local center = (top.X + bottom.X) * 0.5
                     local x1, x2 = center - width / 2, center + width / 2
@@ -2717,7 +2765,7 @@ state.Render = RunService.RenderStepped:Connect(function()
                         x1, x2 = math.max(0, x1), math.min(viewport.X, x2)
                         y1, y2 = math.max(0, y1), math.min(viewport.Y, y2)
                         local corner = math.min((x2 - x1) * 0.25, (y2 - y1) * 0.15, 12)
-                        local color = target.Unknown and Color3.fromRGB(255, 200, 100) or Color3.fromRGB(255, 115, 120)
+                        local color = target.Unknown and Color3.fromRGB(255, 200, 100) or (state.EnemyColor or Color3.fromRGB(255, 115, 120))
                         segment(slot.Lines[1], x1, y1, x1 + corner, y1, color)
                         segment(slot.Lines[2], x1, y1, x1, y1 + corner, color)
                         segment(slot.Lines[3], x2, y1, x2 - corner, y1, color)
@@ -2727,9 +2775,10 @@ state.Render = RunService.RenderStepped:Connect(function()
                         segment(slot.Lines[7], x2, y2, x2 - corner, y2, color)
                         segment(slot.Lines[8], x2, y2, x2, y2 - corner, color)
                         slot.Tag.Color = color
-                        slot.Tag.Text = target.Name .. (target.Unknown and "  [team ?]" or "")
+                        slot.Tag.Size = state.TextSize or 13
+                        slot.Tag.Text = (state.ShowNames ~= false and target.Name or "") .. (target.Unknown and "  [team ?]" or "") .. (state.ShowDistance and ("  " .. math.floor((root - camera.Position).Magnitude) .. " studs") or "")
                         slot.Tag.Position = Vector2.new((x1 + x2) / 2, math.max(0, y1 - 16))
-                        slot.Tag.Visible = state.ShowNames ~= false
+                        slot.Tag.Visible = state.ShowNames ~= false or state.ShowDistance == true or target.Unknown
                     end
                 end
             end
@@ -2998,11 +3047,26 @@ end)
     return state
 end
 local function getPlayer()
-    if not panel.Player or not panel.Player.Running then panel.Player = startPlayer() end
+    if not panel.Player or not panel.Player.Running then
+        panel.Player = startPlayer()
+        local options = UI.Options
+        local s = panel.Player
+        s.ShowNames = not (options.VGNames and options.VGNames.Value)
+        s.ShowUnknown = not (options.VGUnknown and options.VGUnknown.Value)
+        s.ShowDistance = options.VGDistance and options.VGDistance.Value or false
+        s.MaxDistance = options.VGMaxDistance and options.VGMaxDistance.Value or 1500
+        s.TextSize = options.VGTextSize and options.VGTextSize.Value or 13
+        s.LineThickness = options.VGLineWidth and options.VGLineWidth.Value or 1
+        local palette = {Pink = Color3.fromRGB(255, 115, 120), Red = Color3.fromRGB(255, 65, 65), Cyan = Color3.fromRGB(85, 225, 255), Green = Color3.fromRGB(100, 255, 150), White = Color3.fromRGB(240, 240, 245)}
+        s.EnemyColor = palette[options.VGColor and options.VGColor.Value or "Pink"]
+    end
     return panel.Player
 end
 local function getArena()
-    if not panel.Arena or not panel.Arena.Running then panel.Arena = startArena() end
+    if not panel.Arena or not panel.Arena.Running then
+        panel.Arena = startArena()
+        panel.Arena.WarningDistance = UI.Options.VGWarning and UI.Options.VGWarning.Value or 20
+    end
     return panel.Arena
 end
 local function getQuest()
@@ -3126,6 +3190,8 @@ function panel.StopFeatures()
 end
 function panel.Stop()
     if not panel.Running then return end
+    panel.SaveSettings()
+    panel.SuppressSave = true
     panel.Running = false
     panel.StopFeatures()
     UI:Unload()
@@ -3157,7 +3223,13 @@ toggle(markers, "VGPlayer", "Enemy corner markers", function(value)
 end)
 toggle(markers, "VGNames", "Hide player names", function(value) getPlayer().ShowNames = not value end)
 toggle(markers, "VGUnknown", "Hide players with unknown teams", function(value) getPlayer().ShowUnknown = not value end)
-markers:AddParagraph({Title = "Team identification", Content = "Pink marks identified enemies. Amber marks unknown teams. Known teammates are hidden. Nickname links come from the game's name tags."})
+toggle(markers, "VGDistance", "Show distance", function(value) getPlayer().ShowDistance = value end)
+markers:AddSlider({Id = "VGMaxDistance", Title = "Maximum distance", Min = 100, Max = 2000, Default = 1500, Decimals = 0, Suffix = " studs"}):OnChanged(function(value) getPlayer().MaxDistance = value end)
+markers:AddSlider({Id = "VGTextSize", Title = "Name text size", Min = 11, Max = 20, Default = 13, Decimals = 0}):OnChanged(function(value) getPlayer().TextSize = value end)
+markers:AddSlider({Id = "VGLineWidth", Title = "Corner line thickness", Min = 1, Max = 3, Default = 1, Decimals = 0}):OnChanged(function(value) getPlayer().LineThickness = value end)
+local colors = {Pink = Color3.fromRGB(255, 115, 120), Red = Color3.fromRGB(255, 65, 65), Cyan = Color3.fromRGB(85, 225, 255), Green = Color3.fromRGB(100, 255, 150), White = Color3.fromRGB(240, 240, 245)}
+markers:AddDropdown({Id = "VGColor", Title = "Enemy color", Values = {"Pink", "Red", "Cyan", "Green", "White"}, Default = "Pink"}):OnChanged(function(value) getPlayer().EnemyColor = colors[value] end)
+markers:AddParagraph({Title = "Team identification", Content = "Amber marks unknown teams. Known teammates are hidden. Nickname links come from the game's name tags. Visual settings save automatically to this computer."})
 local arenaTab = window:AddTab("Arena")
 local arenaSection = arenaTab:AddSection("Arena overlay", "Full")
 toggle(arenaSection, "VGMonsters", "Monster boxes", function(value)
@@ -3199,6 +3271,16 @@ end})
 local questLabels = {}
 for i = 1, 3 do questLabels[i] = quests:AddParagraph({Title = "Quest " .. i, Content = "Enable tracker to read progress"}) end
 quests:AddParagraph({Title = "Claim status", Content = "Claims use the game's daily quest endpoint. The server decides eligibility. Matcha returns a transport boolean here, so check your wallet or quest screen to confirm rewards."})
+if type(saved.Options) == "table" then
+    for id, value in pairs(saved.Options) do
+        local clean = cleanSetting(id, value)
+        local option = UI.Options[id]
+        if clean ~= nil and option then option:Set(clean) end
+    end
+    panel.Message = "Saved visual settings restored"
+end
+actions:AddLabel("Visual settings save automatically")
+panel.SaveSettings()
 task.spawn(function()
     while panel.Running do
         if panel.LowUntil and tick() >= panel.LowUntil then panel.RestoreGravity() end
@@ -3223,6 +3305,8 @@ task.spawn(function()
                 label:SetContent(row and (row.Name .. "\n" .. row.Progress .. "\n" .. (panel.Quest.Results[row.Key] or "Claim status unchecked")) or "Waiting for quest data")
             end
         end
+        panel.SaveSettings()
         task.wait(1)
     end
 end)
+print("Voxel VantaH panel loaded. Insert toggles the panel. Visual settings save automatically.")
